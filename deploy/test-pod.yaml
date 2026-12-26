@@ -1,0 +1,19 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  name: hello-go
+  namespace: nimble-scheduler
+spec:
+  schedulerName: nimble-scheduler
+  imagePullSecrets:
+    - name: ceai-image-secret
+  nodeSelector:
+    kubernetes.io/hostname: cpu16.ceai.cn
+  containers:
+    - name: hello
+      image: image.cestc.cn/ceai/hello-go:amd64
+      imagePullPolicy: IfNotPresent
+      resources:
+        requests:
+          cpu: 100m
+          memory: 64Mi

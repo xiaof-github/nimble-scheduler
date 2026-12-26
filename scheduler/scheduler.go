@@ -2,6 +2,8 @@ package scheduler
 
 import (
 	"context"
+	"fmt"
+	"log"
 
 	v1 "k8s.io/api/core/v1"
 	"k8s.io/client-go/util/workqueue"
@@ -9,6 +11,8 @@ import (
 	"nimble-scheduler/binder"
 	"nimble-scheduler/cache"
 )
+
+const SchedulerName = "nimble-scheduler"
 
 type Scheduler struct {
 	queue  workqueue.RateLimitingInterface
@@ -22,6 +26,14 @@ func New(c *cache.Cache, b binder.Binder) *Scheduler {
 		cache:  c,
 		binder: b,
 	}
+}
+
+// Enqueue 只接收交给本调度器且尚未绑定的 Pod。
+func (s *Scheduler) Enqueue(pod *v1.Pod) {
+	if pod.Spec.SchedulerName != SchedulerName || pod.Spec.NodeName != "" {
+		return
+	}
+	s.queue.Add(pod)
 }
 
 // resources 以毫核和字节记录请求，避免 Quantity 拷贝带来的别名问题。
@@ -64,26 +76,58 @@ func podRequests(pod *v1.Pod) resources {
 	return r
 }
 
+func matchSelector(pod *v1.Pod, node *v1.Node) bool {
+	for k, v := range pod.Spec.NodeSelector {
+		if node.Labels[k] != v {
+			return false
+		}
+	}
+	return true
+}
+
 func (s *Scheduler) Run(ctx context.Context) {
-	for s.queue.Len() > 0 {
-		item, _ := s.queue.Get()
-		s.scheduleOne(ctx, item.(*v1.Pod))
-		s.queue.Done(item)
+	go func() {
+		<-ctx.Done()
+		s.queue.ShutDown()
+	}()
+	defer s.queue.ShutDown()
+
+	for s.processNextPod(ctx) {
 	}
 }
 
-func (s *Scheduler) scheduleOne(ctx context.Context, pod *v1.Pod) {
-	if pod.Spec.SchedulerName != "nimble-scheduler" {
-		return
+func (s *Scheduler) processNextPod(ctx context.Context) bool {
+	item, shutdown := s.queue.Get()
+	if shutdown {
+		return false
+	}
+	defer s.queue.Done(item)
+
+	pod, ok := item.(*v1.Pod)
+	if !ok {
+		s.queue.Forget(item)
+		return true
+	}
+	if err := s.scheduleOne(ctx, pod); err != nil {
+		log.Printf("schedule %s/%s: %v", pod.Namespace, pod.Name, err)
+		s.queue.AddRateLimited(item)
+		return true
+	}
+	s.queue.Forget(item)
+	return true
+}
+
+func (s *Scheduler) scheduleOne(ctx context.Context, pod *v1.Pod) error {
+	if pod.Spec.SchedulerName != SchedulerName {
+		return nil
 	}
 	nodes := s.cache.ListNodes()
 	feasible := s.filter(pod, nodes)
 	if len(feasible) == 0 {
-		s.queue.AddRateLimited(pod) // 无可用节点，稍后重试
-		return
+		return fmt.Errorf("no feasible node")
 	}
 	chosen := s.score(pod, feasible)
-	s.binder.Bind(ctx, pod, chosen.Name)
+	return s.binder.Bind(ctx, pod, chosen.Name)
 }
 
 func (s *Scheduler) score(_ *v1.Pod, nodes []*v1.Node) *v1.Node {
@@ -108,6 +152,10 @@ func (s *Scheduler) filter(pod *v1.Pod, nodes []*v1.Node) []*v1.Node {
 		if node.Spec.Unschedulable {
 			continue
 		}
+		if !matchSelector(pod, node) {
+			continue
+		}
+
 		freeCPU := node.Status.Allocatable.Cpu().MilliValue() - usedByNode[node.Name].cpuMilli
 		freeMem := node.Status.Allocatable.Memory().Value() - usedByNode[node.Name].memBytes
 		if freeCPU >= req.cpuMilli && freeMem >= req.memBytes {

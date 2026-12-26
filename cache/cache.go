@@ -48,9 +48,23 @@ func (c *Cache) AddNode(node *v1.Node) {
 	c.nodes[node.Name] = node
 }
 
+func (c *Cache) DeleteNode(name string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	delete(c.nodes, name)
+}
+
 func (c *Cache) AddPod(pod *v1.Pod) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
 	c.pods[pod.Namespace+"/"+pod.Name] = pod
+}
+
+func (c *Cache) DeletePod(namespace, name string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	delete(c.pods, namespace+"/"+name)
 }

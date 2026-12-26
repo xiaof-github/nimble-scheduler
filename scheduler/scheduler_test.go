@@ -109,3 +109,42 @@ func TestFilterUsesLargerInitContainerRequest(t *testing.T) {
 		t.Fatalf("filter() = %v, want no feasible node (init asks 2 CPU)", nodeNames(got))
 	}
 }
+
+func TestFilterHonorsNodeSelector(t *testing.T) {
+	c := cache.New()
+	n1 := testNode("n1", "2", "4Gi")
+	n1.Labels = map[string]string{"kubernetes.io/hostname": "cpu17.ceai.cn"}
+	n2 := testNode("n2", "2", "4Gi")
+	n2.Labels = map[string]string{"kubernetes.io/hostname": "cpu16.ceai.cn"}
+	c.AddNode(n1)
+	c.AddNode(n2)
+	s := New(c, binder.Noop{})
+
+	pod := testPod("p", "", "100m", "64Mi")
+	pod.Spec.NodeSelector = map[string]string{"kubernetes.io/hostname": "cpu16.ceai.cn"}
+
+	got := s.filter(pod, c.ListNodes())
+	if len(got) != 1 || got[0].Name != "n2" {
+		t.Fatalf("filter() = %v, want [n2]", nodeNames(got))
+	}
+}
+
+func TestEnqueueIgnoresOtherSchedulersAndBoundPods(t *testing.T) {
+	s := New(cache.New(), binder.Noop{})
+
+	other := testPod("other", "", "100m", "64Mi")
+	s.Enqueue(other)
+	bound := testPod("bound", "n1", "100m", "64Mi")
+	bound.Spec.SchedulerName = SchedulerName
+	s.Enqueue(bound)
+	if s.queue.Len() != 0 {
+		t.Fatalf("queue.Len() = %d, want 0", s.queue.Len())
+	}
+
+	mine := testPod("mine", "", "100m", "64Mi")
+	mine.Spec.SchedulerName = SchedulerName
+	s.Enqueue(mine)
+	if s.queue.Len() != 1 {
+		t.Fatalf("queue.Len() = %d, want 1", s.queue.Len())
+	}
+}
